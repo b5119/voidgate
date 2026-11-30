@@ -258,7 +258,7 @@ Write internationalised domains in blocklists in their punycode (`xn--`) form.
 | `voidgate run` starts | Loads cached URL lists and local files. If a URL list cache is missing or older than the interval, downloads in the background at once. |
 | Every `refresh_interval_secs` | Downloads URL lists and reloads everything. After a restart the first refresh is due when the oldest cache expires. |
 | A download or cache write fails | Keeps the previous cache and retries after `retry_interval_secs`. |
-| `SIGHUP` | Reloads the cache and local files without downloading. Needs `cache_dir` to exist (`update-lists` creates it). |
+| `SIGHUP` | Reloads the cache and local files without downloading. If `cache_dir` is missing, local files reload and URL lists keep what is already loaded. |
 
 > Until a URL list has been downloaded once, nothing on it is blocked. Run
 > `update-lists` before `run` to block from the first query, and always if

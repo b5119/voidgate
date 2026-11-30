@@ -594,3 +594,25 @@ async fn cname_inspection_can_be_turned_off() {
     .await;
     assert_passed_through(&reply);
 }
+
+#[tokio::test]
+async fn ipv4_mapped_clients_are_logged_in_ipv4_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config_with_upstream(UpstreamBehavior::Valid).await;
+    config.storage.log_queries = true;
+    config.storage.db_path = dir.path().join("log.db");
+    let log = QueryLog::start(&config.storage).unwrap();
+    let store = Arc::new(ArcSwap::from_pointee(BlocklistStore::new()));
+    let state = AppState::new(&config, store, log.clone());
+
+    let mapped: SocketAddr = "[::ffff:127.0.0.1]:40000".parse().unwrap();
+    let request = common::build_query(41, "example.com.", RecordType::A);
+    assert!(handle_query(&state, mapped, &request).await.is_some());
+    log.shutdown().unwrap();
+
+    let db = rusqlite::Connection::open(&config.storage.db_path).unwrap();
+    let logged: String = db
+        .query_row("SELECT client_ip FROM queries", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(logged, "127.0.0.1");
+}

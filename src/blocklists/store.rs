@@ -87,49 +87,72 @@ impl BlocklistStore {
         }
         store
     }
+
+    /// Builds the replacement for this store from the cache and local files.
+    ///
+    /// A `cache_dir` that does not exist is not an error: local files are read
+    /// as usual and each URL list keeps the domains this store already holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlocklistError::Io`](crate::blocklists::BlocklistError::Io) if
+    /// `cache_dir` cannot be inspected or is not a directory.
+    pub fn reload(
+        &self,
+        config: &BlocklistsConfig,
+    ) -> Result<Self, crate::blocklists::BlocklistError> {
+        let cache_missing = match std::fs::metadata(&config.cache_dir) {
+            Ok(meta) if meta.is_dir() => false,
+            Ok(_) => {
+                return Err(crate::blocklists::BlocklistError::Io {
+                    operation: "cache path is not a directory",
+                    path: config.cache_dir.clone(),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::NotADirectory,
+                        "cache_dir is not a directory",
+                    ),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(source) => {
+                return Err(crate::blocklists::BlocklistError::Io {
+                    operation: "read cache directory",
+                    path: config.cache_dir.clone(),
+                    source,
+                });
+            }
+        };
+        let mut store = Self::new();
+        for source in &config.lists {
+            match source.kind {
+                BlocklistKind::Url if cache_missing => {
+                    if let Some(kept) = self.lists.get(&source.name) {
+                        store.lists.insert(source.name.clone(), Arc::clone(kept));
+                    }
+                }
+                BlocklistKind::Url => {
+                    store.insert(source.name.clone(), load_url_from_cache(config, source));
+                }
+                BlocklistKind::File => {
+                    store.insert(source.name.clone(), load_file_from_source(source));
+                }
+            }
+        }
+        Ok(store)
+    }
 }
 
-/// Reloads every configured list from cache/source for a hot-swap.
+/// Builds a store from the cache and local files, with no earlier store.
 ///
-/// Unlike [`BlocklistStore::load_from_cache`] (used at startup, where a bad
-/// list only warns), this fails hard if `config.cache_dir` is not a readable
-/// directory — the signal that the cache is unusable and the running server
-/// should keep its current store rather than swap in an empty one. Individual
-/// list read failures remain fail-soft (warning + empty set), as at startup.
+/// Equivalent to [`BlocklistStore::reload`] on an empty store.
 ///
 /// # Errors
 ///
-/// Returns [`BlocklistError::Io`] when `cache_dir` cannot be stat'ed or is not
-/// a directory.
+/// As for [`BlocklistStore::reload`].
 pub fn reload_from_cache(
     config: &BlocklistsConfig,
 ) -> Result<BlocklistStore, crate::blocklists::BlocklistError> {
-    let meta = std::fs::metadata(&config.cache_dir).map_err(|source| {
-        crate::blocklists::BlocklistError::Io {
-            operation: "read cache directory",
-            path: config.cache_dir.clone(),
-            source,
-        }
-    })?;
-    if !meta.is_dir() {
-        return Err(crate::blocklists::BlocklistError::Io {
-            operation: "cache path is not a directory",
-            path: config.cache_dir.clone(),
-            source: std::io::Error::new(
-                std::io::ErrorKind::NotADirectory,
-                "cache_dir is not a directory",
-            ),
-        });
-    }
-    let mut store = BlocklistStore::new();
-    for source in &config.lists {
-        let domains = match source.kind {
-            BlocklistKind::Url => load_url_from_cache(config, source),
-            BlocklistKind::File => load_file_from_source(source),
-        };
-        store.insert(source.name.clone(), domains);
-    }
-    Ok(store)
+    BlocklistStore::new().reload(config)
 }
 
 /// Reads a URL list from the cache; warns and yields an empty set if absent
