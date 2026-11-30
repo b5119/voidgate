@@ -82,7 +82,6 @@ enum CliError {
 
 /// Parses the command line, runs the selected subcommand, and returns the
 /// process exit code.
-#[must_use]
 pub fn run() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
