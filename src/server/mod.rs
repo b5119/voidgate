@@ -34,7 +34,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::blocklists::cache::{self, KeepReason, RefreshOutcome};
-use crate::blocklists::{reload_from_cache, BlocklistStore};
+use crate::blocklists::BlocklistStore;
 use crate::config::{AppConfig, BlocklistsConfig};
 use crate::handler::{handle_query, handle_query_with_transport, AppState};
 use crate::resolver::Transport;
@@ -399,7 +399,8 @@ async fn refresh_and_reload(
 
 /// Reloads the store from cache, keeping the old store on failure.
 fn reload(blocklists: &Arc<ArcSwap<BlocklistStore>>, config: &BlocklistsConfig) {
-    match reload_from_cache(config) {
+    let reloaded = blocklists.load().reload(config);
+    match reloaded {
         Ok(store) => {
             tracing::info!("reloaded blocklists from cache");
             blocklists.store(Arc::new(store));

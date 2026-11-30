@@ -142,13 +142,22 @@ impl Resolver {
 
     /// Sends `query` over upstream TCP and returns the validated reply.
     ///
-    /// Shares the caller's overall `deadline`: a TCP retry that would overrun
-    /// it times out rather than stalling past `server.timeout_ms`.
+    /// Connect, write, and read share the caller's overall `deadline`: a TCP
+    /// retry that would overrun it times out rather than stalling past
+    /// `server.timeout_ms`.
     async fn forward_tcp(
         &self,
         query: &Message,
         deadline: Instant,
     ) -> Result<Message, ResolverError> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        timeout(remaining, self.exchange_tcp(query))
+            .await
+            .unwrap_or(Err(ResolverError::Timeout))
+    }
+
+    /// One TCP exchange with no time limit of its own.
+    async fn exchange_tcp(&self, query: &Message) -> Result<Message, ResolverError> {
         let mut stream = TcpStream::connect(self.upstream)
             .await
             .map_err(|source| ResolverError::Io { source })?;
@@ -171,12 +180,16 @@ impl Resolver {
             .map_err(|source| ResolverError::Io { source })?;
 
         let mut len_buf = [0u8; 2];
-        self.read_exact_within(&mut stream, &mut len_buf, deadline)
-            .await?;
+        stream
+            .read_exact(&mut len_buf)
+            .await
+            .map_err(|source| ResolverError::Io { source })?;
         let reply_len = usize::from(u16::from_be_bytes(len_buf));
         let mut buf = vec![0u8; reply_len];
-        self.read_exact_within(&mut stream, &mut buf, deadline)
-            .await?;
+        stream
+            .read_exact(&mut buf)
+            .await
+            .map_err(|source| ResolverError::Io { source })?;
 
         let mut reply = Message::from_vec(&buf).map_err(|_| ResolverError::MalformedReply)?;
         if reply.metadata.id != sent_id {
@@ -187,25 +200,6 @@ impl Resolver {
         }
         reply.metadata.id = query.metadata.id;
         Ok(reply)
-    }
-
-    /// Reads `buf` exactly, giving up at `deadline`.
-    async fn read_exact_within(
-        &self,
-        stream: &mut TcpStream,
-        buf: &mut [u8],
-        deadline: Instant,
-    ) -> Result<(), ResolverError> {
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(ResolverError::Timeout);
-        }
-        let remaining = deadline - now;
-        match timeout(remaining, stream.read_exact(buf)).await {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(source)) => Err(ResolverError::Io { source }),
-            Err(_) => Err(ResolverError::Timeout),
-        }
     }
 }
 

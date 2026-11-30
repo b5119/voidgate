@@ -30,6 +30,7 @@ use hickory_proto::rr::{DNSClass, RData, Record, RecordType};
 
 use crate::blocklists::BlocklistStore;
 use crate::config::{AclAction, AppConfig, ServerConfig};
+use crate::netaddr::canonical_client;
 use crate::policy::{decide, Decision, PolicyEngine};
 use crate::resolver::{Resolver, Transport};
 use crate::storage::{now_ms, Action, QueryLog, QueryRow};
@@ -242,7 +243,7 @@ fn log_row(
 ) {
     state.query_log.log(QueryRow {
         ts_ms: now_ms(),
-        client_ip,
+        client_ip: canonical_client(client_ip),
         domain: domain.to_owned(),
         action,
         upstream_latency_ms,

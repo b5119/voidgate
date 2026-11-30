@@ -170,3 +170,38 @@ fn insert_accepts_hashsets_and_string_lists_alike() {
     assert!(store.matches("hashlist", "hash.example"));
     assert!(store.matches("veclist", "vec.example"));
 }
+
+#[test]
+fn reload_without_a_cache_dir_still_reads_local_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("local.txt");
+    std::fs::write(&source, "new.example.com\n").unwrap();
+    let config = BlocklistsConfig {
+        cache_dir: dir.path().join("never-created"),
+        lists: vec![list("local", BlocklistKind::File, source.to_str().unwrap())],
+        ..BlocklistsConfig::default()
+    };
+
+    let reloaded = BlocklistStore::new().reload(&config).unwrap();
+    assert!(reloaded.matches("local", "new.example.com"));
+}
+
+#[test]
+fn reload_after_the_cache_dir_vanishes_keeps_loaded_url_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("local.txt");
+    std::fs::write(&source, "new.example.com\n").unwrap();
+    let config = BlocklistsConfig {
+        cache_dir: dir.path().join("removed"),
+        lists: vec![
+            list("remote", BlocklistKind::Url, "https://unused.invalid/a"),
+            list("local", BlocklistKind::File, source.to_str().unwrap()),
+        ],
+        ..BlocklistsConfig::default()
+    };
+    let current = store_with(&[("remote", "kept.example.com")]);
+
+    let reloaded = current.reload(&config).unwrap();
+    assert!(reloaded.matches("remote", "kept.example.com"));
+    assert!(reloaded.matches("local", "new.example.com"));
+}
