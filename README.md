@@ -3,13 +3,20 @@
 [![CI](https://github.com/b5119/voidgate/actions/workflows/ci.yml/badge.svg)](https://github.com/b5119/voidgate/actions/workflows/ci.yml)
 
 **voidgate** is a self-hosted DNS sinkhole ad blocker with per-device and
-per-network policies. It answers in a dozen kilobytes of Rust, keeps one
-process per host, and stores its query log in a single SQLite file — no web
-UI, no phone-home, no external service.
+per-network policies. It is written in Rust, runs as a single process, and
+stores its query log in a single SQLite file — no web UI, no phone-home.
 
 Run it on a Raspberry Pi, a spare box, or your laptop: point a device (or your
 whole LAN) at it, give different clients different blocklists and
 allow/deny lists, and watch the `voidgate stats` table fill up.
+
+**Contents:** [Features](#features) · [Architecture](#architecture) ·
+[Quick start](#quick-start) · [Configuration](#configuration) ·
+[Blocklists](#blocklists-formats-and-updates) ·
+[Policies](#policies-and-precedence) ·
+[Device setup](#pointing-a-device-at-voidgate) ·
+[Limitations](#limitations) · [Security](#security-and-privacy) ·
+[CLI](#cli-reference) · [systemd](#systemd)
 
 ## Features
 
@@ -143,9 +150,14 @@ Then look at what happened:
 
 ## Configuration
 
-`config.yaml` is validated on load; `voidgate check-config` reports every
-problem and warning. Every setting has a default except `server.allowed_clients`
-(required, must not be empty) and each blocklist's `name`/`type`/`source`.
+`config.yaml` is validated on load; `voidgate check-config` reports the first
+error it finds, or prints all warnings if the config is valid. Unknown keys are
+errors. The `default_policy` section is required (it may be `{}`), as are
+`server.allowed_clients` (not empty), each blocklist's `name`/`type`/`source`,
+and each policy's `name`/`match`. Other settings have defaults.
+
+Relative paths (`cache_dir`, `db_path`, and `type: file` sources) are resolved
+against the **working directory**, not the config file's location.
 
 ### `server`
 
@@ -215,6 +227,38 @@ problem and warning. Every setting has a default except `server.allowed_clients`
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `log_level` | tracing filter | `info` | `tracing`/`env-filter` directive, e.g. `debug` or `voidgate=debug`. Logs go to stderr. |
+
+## Blocklists: formats and updates
+
+### Supported formats
+
+```text
+# comments start with "#"
+0.0.0.0 ads.example.com          # hosts format (the address is ignored)
+tracker.example.com              # plain domain
+*.metrics.example.com            # same as metrics.example.com
+```
+
+Every entry also blocks its subdomains. **Adblock / EasyList syntax
+(`||example.com^`) is not supported**: those lines are silently ignored, so use
+the hosts or domains version of a list.
+
+Write internationalised domains in blocklists in their punycode (`xn--`) form.
+`allowlist` and `denylist` entries may use either spelling.
+
+### When lists are loaded
+
+| Event | What happens |
+| --- | --- |
+| `voidgate update-lists` | Downloads URL lists into `cache_dir`. A running server is not notified. |
+| `voidgate run` starts | Loads cached URL lists and local files. Nothing is downloaded. |
+| Every `refresh_interval_secs` | Downloads URL lists and reloads everything. The first refresh comes one **full interval** after startup. |
+| `SIGHUP` | Reloads the cache and local files without downloading. Needs `cache_dir` to exist (`update-lists` creates it). |
+
+> **Run `update-lists` before the first `run`.** A URL list with no cached copy
+> loads empty, with only a warning, so nothing on it is blocked until the first
+> refresh. The refresh timer restarts with the process: a machine restarted more
+> often than the interval needs a scheduled `update-lists`.
 
 ## Policies and precedence
 
@@ -290,15 +334,16 @@ guidance** because router firmware differs.
    server manually to `192.168.1.10`. (Some devices need a static IP or a
    custom DNS profile to allow this.)
 
-3. **Use port 53 (optional, prettier dig commands).** Ports below 1024 need
-   privilege. Either run as root (not recommended) or grant the capability to
+3. **Use port 53.** Most devices only let you enter a DNS server address and
+   always query port 53. Ports below 1024 need privilege. Either run as root (not recommended) or grant the capability to
    the binary once:
 
    ```sh
    sudo setcap cap_net_bind_service=+ep ./target/release/voidgate
    ```
 
-   Then set `server.port: 53`.
+   Then set `server.port: 53`. Rebuilding replaces the binary, so run
+   `setcap` again afterwards.
 
 4. **Don't bind `0.0.0.0` blindly on Linux.** On many distributions
    `systemd-resolved` already listens on `127.0.0.53:53`, so a wildcard bind
@@ -312,10 +357,12 @@ To cover every device on a network, advertise voidgate's address as the DNS
 server from your router instead of configuring each device. Exact menus vary:
 this is **generic guidance**, not a tested procedure.
 
-- Set the LAN/DHCP DNS option to the voidgate host's LAN IP.
-- Or set a static route / port-forward so a fixed address reaches it.
+- Set the LAN/DHCP DNS option to the voidgate host's LAN IP, with
+  `server.port: 53`. Never port-forward DNS from the internet to it.
 - Keep `allowed_clients` scoped to that LAN; add IPv6 ranges only if you
-  actually serve them (see [Limitations](#limitations)).
+  actually serve them (see [Limitations](#limitations)). With `listen: "::"` on
+  a dual-stack system, list IPv4 clients by IPv4 CIDR; `::/0` does not cover
+  them.
 - Verify from two devices, then check `voidgate stats` to confirm both appear.
 
 ## Limitations
@@ -354,6 +401,8 @@ is worth knowing where it stops:
   - set `storage.retention_days` to bound how long history is kept, or
   - set `storage.log_queries: false` to keep nothing at all (no database file
     is created, and `voidgate stats` will tell you there is nothing to read).
+- **Upstream traffic is unencrypted.** Forwarded queries go to the upstream
+  resolver as plain DNS, so the network in between can see them.
 - **No phone-home.** voidgate only talks to the upstream resolver you
   configure and to the URLs you list in `blocklists.lists`.
 - **`voidgate stats` is read-only.** It opens the database with
@@ -410,6 +459,14 @@ NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target
+```
+
+Before starting the service, put your lists and config in place and download
+the URL lists as the service user, from the same working directory:
+
+```sh
+cd /var/lib/voidgate
+sudo -u voidgate voidgate update-lists --config /etc/voidgate/config.yaml
 ```
 
 `ExecReload` sends `SIGHUP`, which reloads the blocklists from the cache
