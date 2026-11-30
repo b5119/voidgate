@@ -181,6 +181,9 @@ pub struct BlocklistsConfig {
     /// `0` disables the periodic refresh; `SIGHUP` still reloads whatever is
     /// in the cache (offline).
     pub refresh_interval_secs: u64,
+    /// Seconds before a failed refresh is tried again, when that is sooner than
+    /// `refresh_interval_secs`. Must be > 0.
+    pub retry_interval_secs: u64,
     /// HTTP timeout for `update-lists` fetches. Must be greater than 0.
     pub fetch_timeout_secs: u64,
     /// Downloads larger than this (bytes) are rejected and the previous cache
@@ -200,6 +203,7 @@ impl Default for BlocklistsConfig {
         Self {
             cache_dir: PathBuf::from("cache"),
             refresh_interval_secs: 86_400,
+            retry_interval_secs: 300,
             fetch_timeout_secs: 30,
             max_fetch_bytes: 52_428_800,
             min_retained_percent: 10,
@@ -458,6 +462,11 @@ impl AppConfig {
         if self.blocklists.fetch_timeout_secs == 0 {
             return Err(ConfigError::NonZero {
                 field: "blocklists.fetch_timeout_secs",
+            });
+        }
+        if self.blocklists.retry_interval_secs == 0 {
+            return Err(ConfigError::NonZero {
+                field: "blocklists.retry_interval_secs",
             });
         }
         if self.blocklists.max_fetch_bytes == 0 {

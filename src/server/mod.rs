@@ -13,7 +13,8 @@
 //! Lifecycle extras, all cancelled on shutdown:
 //! - `SIGHUP` (Unix) reloads the blocklists from cache **offline**;
 //! - a timer re-fetches URL lists every `blocklists.refresh_interval_secs`
-//!   (fetch → atomic rename → reload via `ArcSwap`).
+//!   (fetch → atomic rename → reload via `ArcSwap`), starting at once when a
+//!   cache is missing or stale and retrying failures sooner.
 //!
 //! On shutdown both listeners stop accepting, in-flight work drains within
 //! `server.shutdown_grace_ms`, then the query log is flushed.
@@ -32,7 +33,8 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
-use crate::blocklists::{cache, reload_from_cache, BlocklistStore};
+use crate::blocklists::cache::{self, KeepReason, RefreshOutcome};
+use crate::blocklists::{reload_from_cache, BlocklistStore};
 use crate::config::{AppConfig, BlocklistsConfig};
 use crate::handler::{handle_query, handle_query_with_transport, AppState};
 use crate::resolver::Transport;
@@ -169,19 +171,14 @@ impl Server {
         let mut background: JoinSet<()> = JoinSet::new();
 
         // Refresh timer: fetch URL lists then reload from cache, cancelled on
-        // shutdown. The first tick is delayed by a full interval, not immediate.
+        // shutdown. It runs beside the listeners, so queries are answered
+        // while the first fetch is still in progress.
         if !refresh_interval.is_zero() {
-            let blocklists = Arc::clone(&blocklists);
-            let config = blocklists_config.clone();
-            background.spawn(async move {
-                let mut timer = tokio::time::interval(refresh_interval);
-                timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                timer.tick().await; // consume the immediate first tick
-                loop {
-                    timer.tick().await;
-                    refresh_and_reload(&config, &blocklists).await;
-                }
-            });
+            background.spawn(refresh_loop(
+                blocklists_config.clone(),
+                Arc::clone(&blocklists),
+                refresh_interval,
+            ));
         }
 
         // SIGHUP: reload from cache offline.
@@ -349,20 +346,55 @@ async fn serve_tcp(
     tracing::debug!(%peer, "tcp query budget reached; closing");
 }
 
+/// Refreshes the URL lists forever.
+///
+/// The first refresh is due when the oldest cache expires (at once if one is
+/// missing). After a failed refresh the next attempt comes after
+/// `retry_interval_secs`, or `interval` if that is shorter.
+async fn refresh_loop(
+    config: BlocklistsConfig,
+    blocklists: Arc<ArcSwap<BlocklistStore>>,
+    interval: Duration,
+) {
+    let retry = Duration::from_secs(config.retry_interval_secs).min(interval);
+    let mut delay = cache::first_refresh_delay(&config, interval);
+    loop {
+        tokio::time::sleep(delay).await;
+        delay = if refresh_and_reload(&config, &blocklists).await {
+            interval
+        } else {
+            retry
+        };
+    }
+}
+
 /// Fetches URL lists into cache, then reloads the store from cache.
-async fn refresh_and_reload(config: &BlocklistsConfig, blocklists: &Arc<ArcSwap<BlocklistStore>>) {
-    match cache::refresh_all(config).await {
-        Ok(reports) => {
-            for report in &reports {
-                tracing::info!(report = %report, "blocklist refresh");
-            }
-        }
+///
+/// Returns `false` when a list could not be fetched or written, so the caller
+/// can retry soon. A rejected download (empty or shrunk) is not a failure.
+async fn refresh_and_reload(
+    config: &BlocklistsConfig,
+    blocklists: &Arc<ArcSwap<BlocklistStore>>,
+) -> bool {
+    let reports = match cache::refresh_all(config).await {
+        Ok(reports) => reports,
         Err(error) => {
             tracing::warn!(%error, "blocklist refresh failed; keeping previous cache");
-            return;
+            return false;
         }
+    };
+    for report in &reports {
+        tracing::info!(report = %report, "blocklist refresh");
     }
     reload(blocklists, config);
+    !reports.iter().any(|report| {
+        matches!(
+            report.outcome,
+            RefreshOutcome::KeptOld {
+                reason: KeepReason::FetchFailed { .. } | KeepReason::WriteFailed { .. }
+            }
+        )
+    })
 }
 
 /// Reloads the store from cache, keeping the old store on failure.

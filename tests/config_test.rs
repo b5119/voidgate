@@ -79,6 +79,7 @@ default_policy: {}
     assert_eq!(config.blocklists.cache_dir, Path::new("cache"));
     assert_eq!(config.blocklists.refresh_interval_secs, 86_400);
     assert_eq!(config.blocklists.fetch_timeout_secs, 30);
+    assert_eq!(config.blocklists.retry_interval_secs, 300);
     assert_eq!(config.blocklists.max_fetch_bytes, 52_428_800);
     assert_eq!(config.blocklists.min_retained_percent, 10);
     assert_eq!(config.storage.db_path, Path::new("voidgate.db"));
@@ -282,6 +283,10 @@ fn zero_valued_tunables_are_rejected() {
         (
             "blocklists.fetch_timeout_secs",
             "server: { allowed_clients: [\"10.0.0.0/8\"] }\nblocklists: { fetch_timeout_secs: 0 }\ndefault_policy: {}\n",
+        ),
+        (
+            "blocklists.retry_interval_secs",
+            "server: { allowed_clients: [\"10.0.0.0/8\"] }\nblocklists: { retry_interval_secs: 0 }\ndefault_policy: {}\n",
         ),
         (
             "blocklists.max_fetch_bytes",
