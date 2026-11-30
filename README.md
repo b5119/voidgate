@@ -24,6 +24,8 @@ allow/deny lists, and watch the `voidgate stats` table fill up.
   client CIDR (`/32` and `/128` included), resolved by longest-prefix match.
 - **Predictable precedence** — `allow > deny > blocklist > forward`, so an
   allowlist entry always wins, no matter how specific a deny rule is.
+- **CNAME-cloaking detection** — a name that aliases a blocked domain is
+  blocked too.
 - **Label-boundary matching** — blocking `ads.com` also blocks `sub.ads.com`
   but never `notads.com`; bare-TLD entries never match.
 - **Sinkhole everything** — `A` → `0.0.0.0`, `AAAA` → `::`, all other types
@@ -178,6 +180,7 @@ against the **working directory**, not the config file's location.
 | `tcp_max_connections` | count (> 0) | `128` | Simultaneous TCP connections; extras are closed immediately. |
 | `tcp_max_queries_per_conn` | count (> 0) | `100` | Queries served on one TCP connection before it is closed. |
 | `sinkhole_ttl_secs` | seconds (> 0) | `60` | TTL attached to sinkhole answers (`0.0.0.0` / `::`). |
+| `block_cname_cloaking` | bool | `true` | Block a name whose answer is a `CNAME` to a blocked domain. See [Policies](#policies-and-precedence). |
 
 ### `blocklists`
 
@@ -291,6 +294,11 @@ allowlist  >  denylist  >  blocklist  >  forward
    poisoned `com` entry cannot block `example.com`.
 4. **A blocked name is never forwarded.** Blocked queries get the sinkhole
    address; allowed and unmatched names are forwarded upstream.
+   **CNAME cloaking:** if an unmatched name's answer contains a `CNAME` to a
+   denied or blocklisted domain, the query is sinkholed and logged as blocked
+   under the queried name. Allowlisting either the queried name or that target
+   prevents it. This uses the records in the upstream answer; `HTTPS`/`SVCB`
+   alias targets are not inspected.
 5. **`Blocked` names the first list that matched**, in config order, which is
    what the query log records.
 
@@ -488,7 +496,6 @@ touch the real network. See `AGENTS.md` for module notes and conventions.
 
 ## Roadmap
 
-- CNAME-cloaking detection (follow CNAME chains to block cloaked trackers).
 - Web dashboard over the query log.
 - DoH endpoint blocking.
 - Docker image.

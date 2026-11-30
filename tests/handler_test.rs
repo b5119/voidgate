@@ -513,3 +513,84 @@ async fn unicode_allowlist_entry_still_beats_a_punycode_blocklist_entry() {
 
     assert!(!is_sinkholed(&state, "xn--bcher-kva.example.").await);
 }
+
+// ---------------------------------------------------------------------------
+// CNAME cloaking
+// ---------------------------------------------------------------------------
+
+/// Asks for `shop.example` through an upstream that answers with a CNAME chain
+/// ending at `metrics.tracker.example`; returns the reply.
+async fn ask_through_cname_chain(listed: &[&str], tune: impl FnOnce(&mut AppConfig)) -> Message {
+    let mut config = config_with_upstream(UpstreamBehavior::CnameChain).await;
+    tune(&mut config);
+    let state = make_state(&config, &[("ads", listed)]);
+    let request = common::build_query(31, "shop.example.", RecordType::A);
+    let bytes = handle_query(&state, client(), &request).await.unwrap();
+    common::parse_response(&bytes)
+}
+
+fn assert_sinkholed(reply: &Message) {
+    assert_eq!(reply.metadata.id, 31);
+    assert_eq!(reply.answers.len(), 1);
+    assert_eq!(
+        reply.answers[0].data,
+        RData::A(Ipv4Addr::UNSPECIFIED.into())
+    );
+}
+
+/// The upstream answer passed through: two CNAMEs and the address.
+fn assert_passed_through(reply: &Message) {
+    assert_eq!(reply.answers.len(), 3);
+}
+
+#[tokio::test]
+async fn cname_to_a_blocklisted_domain_is_sinkholed() {
+    // The listed parent of the final target, two hops from the queried name.
+    assert_sinkholed(&ask_through_cname_chain(&["tracker.example"], |_| {}).await);
+}
+
+#[tokio::test]
+async fn blocklisted_intermediate_cname_is_sinkholed() {
+    assert_sinkholed(&ask_through_cname_chain(&["cdn.example"], |_| {}).await);
+}
+
+#[tokio::test]
+async fn cname_to_a_denylisted_domain_is_sinkholed() {
+    let reply = ask_through_cname_chain(&[], |config| {
+        config.policies[0].denylist = vec!["tracker.example".into()];
+    })
+    .await;
+    assert_sinkholed(&reply);
+}
+
+#[tokio::test]
+async fn clean_cname_chain_passes_through() {
+    assert_passed_through(&ask_through_cname_chain(&["ads.example"], |_| {}).await);
+}
+
+#[tokio::test]
+async fn allowlisted_query_name_skips_cname_inspection() {
+    let reply = ask_through_cname_chain(&["tracker.example"], |config| {
+        config.policies[0].allowlist = vec!["shop.example".into()];
+    })
+    .await;
+    assert_passed_through(&reply);
+}
+
+#[tokio::test]
+async fn allowlisted_cname_target_is_not_blocked() {
+    let reply = ask_through_cname_chain(&["tracker.example"], |config| {
+        config.policies[0].allowlist = vec!["tracker.example".into()];
+    })
+    .await;
+    assert_passed_through(&reply);
+}
+
+#[tokio::test]
+async fn cname_inspection_can_be_turned_off() {
+    let reply = ask_through_cname_chain(&["tracker.example"], |config| {
+        config.server.block_cname_cloaking = false;
+    })
+    .await;
+    assert_passed_through(&reply);
+}

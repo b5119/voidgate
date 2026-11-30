@@ -106,6 +106,9 @@ pub struct ServerConfig {
     pub tcp_max_queries_per_conn: u32,
     /// TTL in seconds attached to sinkhole answers (`0.0.0.0` / `::`).
     pub sinkhole_ttl_secs: u32,
+    /// Whether a forwarded answer is blocked when one of its `CNAME` targets
+    /// is on the client's denylist or blocklists.
+    pub block_cname_cloaking: bool,
 }
 
 impl Default for ServerConfig {
@@ -128,6 +131,7 @@ impl Default for ServerConfig {
             tcp_max_connections: 128,
             tcp_max_queries_per_conn: 100,
             sinkhole_ttl_secs: 60,
+            block_cname_cloaking: true,
         }
     }
 }

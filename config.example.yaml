@@ -39,6 +39,9 @@ server:
   tcp_max_queries_per_conn: 100
   # TTL attached to sinkhole answers (0.0.0.0 / ::).
   sinkhole_ttl_secs: 60
+  # Also block a name whose answer is a CNAME to a blocked domain (a tracker
+  # hiding behind a first-party subdomain). Allowlisted names are exempt.
+  block_cname_cloaking: true
 
 blocklists:
   # `voidgate update-lists` writes fetched lists here (temp file + rename).

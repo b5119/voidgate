@@ -79,7 +79,9 @@ Client resolution (`PolicyEngine::resolve`) then domain decision
    order — stable for the query log.
 10. **An empty or malformed domain never matches**: it falls through to
     `Forward` rather than panicking.
-11. **Policies may only reference declared blocklists**; a reference to an
+11. **CNAME targets are judged like queried names** for `Forward` decisions
+    only (`server.block_cname_cloaking`). An `Allowed` query is never inspected.
+12. **Policies may only reference declared blocklists**; a reference to an
     undeclared list is rejected by config validation
     (`ConfigError::UnknownBlocklist`), so the engine can never consult a
     missing list.
