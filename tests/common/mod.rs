@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::rdata::CNAME;
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -120,6 +121,9 @@ pub enum UpstreamBehavior {
     /// Send a good reply from a *different* socket (wrong source), then the
     /// correct one from the real upstream.
     WrongSourceThenGood,
+    /// Reply with the chain `question → Edge.CDN.example →
+    /// Metrics.Tracker.example → 1.2.3.4` (mixed case on purpose).
+    CnameChain,
 }
 
 /// Starts a one-shot-per-query fake UDP upstream on an ephemeral loopback port.
@@ -206,6 +210,7 @@ fn reply_for(query: &Message, behavior: UpstreamBehavior) -> Option<Vec<u8>> {
             reply.answers.clear();
             reply
         }
+        UpstreamBehavior::CnameChain => cname_reply(query),
         UpstreamBehavior::Silent
         | UpstreamBehavior::Garbage
         | UpstreamBehavior::BadThenGood
@@ -228,6 +233,28 @@ fn valid_reply(query: &Message) -> Message {
             ));
         }
     }
+    reply
+}
+
+/// A `NOERROR` reply that reaches its address through two `CNAME` records.
+fn cname_reply(query: &Message) -> Message {
+    let mut reply = valid_reply(query);
+    reply.answers.clear();
+    let mut owner = query.queries[0].name().clone();
+    for target in ["Edge.CDN.example.", "Metrics.Tracker.example."] {
+        let target = Name::from_ascii(target).expect("name should parse");
+        reply.add_answer(Record::from_rdata(
+            owner,
+            30,
+            RData::CNAME(CNAME(target.clone())),
+        ));
+        owner = target;
+    }
+    reply.add_answer(Record::from_rdata(
+        owner,
+        30,
+        RData::A(Ipv4Addr::new(1, 2, 3, 4).into()),
+    ));
     reply
 }
 

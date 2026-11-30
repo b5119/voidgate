@@ -12,7 +12,9 @@
 //!    `AAAA` → `::`, **every other qtype (including HTTPS/SVCB, type 65) →
 //!    NOERROR with an empty answer**; blocked names are never forwarded,
 //! 6. forward allowed/unmatched names upstream and log the action (`allowed`
-//!    | `blocked` | `forwarded` | `servfail`) with upstream latency.
+//!    | `blocked` | `forwarded` | `servfail`) with upstream latency,
+//! 7. with `server.block_cname_cloaking`, sinkhole an unmatched name whose
+//!    answer holds a `CNAME` target the policy blocks (logged as `blocked`).
 //!
 //! Malformed packets are dropped; upstream failures become SERVFAIL. Neither
 //! path may panic. Concurrency is bounded by the listener (see
@@ -185,7 +187,16 @@ async fn forward(
     let started = Instant::now();
     match state.resolver.forward(query, transport).await {
         Ok(reply) => {
-            log_row(state, client_ip, domain, action, Some(elapsed_ms(started)));
+            let latency = Some(elapsed_ms(started));
+            // Allowlisted names are trusted along with whatever they alias.
+            if action == Action::Forwarded && state.server.block_cname_cloaking {
+                if let Some(target) = cloaked_target(state, client_ip, &reply) {
+                    tracing::debug!(%client_ip, domain, target, "blocking cloaked CNAME");
+                    log_row(state, client_ip, domain, Action::Blocked, latency);
+                    return to_bytes(sinkhole_response(query, state.server.sinkhole_ttl_secs));
+                }
+            }
+            log_row(state, client_ip, domain, action, latency);
             to_bytes(reply)
         }
         Err(error) => {
@@ -199,6 +210,26 @@ async fn forward(
             error_response(query, ResponseCode::ServFail)
         }
     }
+}
+
+/// The first `CNAME` target in `reply` that the client's policy blocks.
+///
+/// A tracker can hide behind a first-party name that is on no list, so every
+/// alias in the answer is judged by the same rules as a queried name.
+fn cloaked_target(state: &AppState, client_ip: IpAddr, reply: &Message) -> Option<String> {
+    let store = state.blocklists.load();
+    let policy = state.policies.resolve(client_ip);
+    reply.answers.iter().find_map(|record| {
+        let RData::CNAME(alias) = &record.data else {
+            return None;
+        };
+        let target = normalize_name(alias.0.to_lowercase().to_ascii());
+        matches!(
+            decide(policy, &target, &store),
+            Decision::Blocked { .. } | Decision::Denied
+        )
+        .then_some(target)
+    })
 }
 
 /// Records one query-log row (a no-op when `storage.log_queries` is false).
