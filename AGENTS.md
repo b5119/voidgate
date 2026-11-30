@@ -63,7 +63,9 @@ Client resolution (`PolicyEngine::resolve`) then domain decision
 6. **IPv4-mapped IPv6 is canonicalised on both sides**: clients like
    `::ffff:10.0.0.1` are matched as `10.0.0.1`, and a mapped CIDR is rewritten
    (`::ffff:10.0.0.0/104` → `10.0.0.0/8`), so no client dodges a rule by using
-   the mapped form, and only one spelling of an address needs a rule.
+   the mapped form, and only one spelling of an address needs a rule. This
+   includes `server.allowed_clients`, so a dual-stack `::` listener accepts
+   IPv4 clients listed by IPv4 CIDR.
 7. **Domain normalisation happens once, at the handler boundary** (lowercase,
    strip trailing dot). `decide` assumes normalised input: it never panics on
    anything else, but uppercase or dotted input simply fails to match the
@@ -71,7 +73,8 @@ Client resolution (`PolicyEngine::resolve`) then domain decision
    unnormalised input can still hit a blocklist — pass normalised names.
 8. **Allow/deny entries are normalised at load**: lowercased, leading `*.`
    stripped, trailing dots stripped, blanks dropped. `"*.Example.COM."` and
-   `example.com` behave identically.
+   `example.com` behave identically. Unicode entries are converted to
+   punycode, and queried names are matched in their `xn--` form.
 9. **`Blocked { list }` names the first list that matched**, in policy/config
    order — stable for the query log.
 10. **An empty or malformed domain never matches**: it falls through to

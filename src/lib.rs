@@ -14,6 +14,7 @@ pub mod blocklists;
 pub mod cli;
 pub mod config;
 pub mod handler;
+mod netaddr;
 pub mod policy;
 pub mod resolver;
 pub mod server;

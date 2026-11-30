@@ -128,7 +128,7 @@ pub async fn handle_query_with_transport(
         return error_response(&query, ResponseCode::Refused);
     }
 
-    let domain = normalize_name(question.name().to_lowercase().to_utf8());
+    let domain = normalize_name(question.name().to_lowercase().to_ascii());
     let client_ip = client.ip();
     let store = state.blocklists.load();
     let policy = state.policies.resolve(client_ip);
