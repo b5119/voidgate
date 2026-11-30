@@ -478,3 +478,38 @@ async fn actions_are_written_to_the_query_log() {
 fn client_helper_is_ipv4_loopback() {
     assert_eq!(client().ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
 }
+
+/// Whether `name` is answered with the `0.0.0.0` sinkhole.
+async fn is_sinkholed(state: &AppState, name: &str) -> bool {
+    let request = common::build_query(21, name, RecordType::A);
+    let bytes = handle_query(state, client(), &request).await.unwrap();
+    common::parse_response(&bytes).answers[0].data == RData::A(Ipv4Addr::UNSPECIFIED.into())
+}
+
+#[tokio::test]
+async fn punycode_blocklist_entry_blocks_an_idn_query() {
+    let config = config_with_upstream(UpstreamBehavior::Valid).await;
+    let state = make_state(&config, &[("ads", &["xn--bcher-kva.example"])]);
+
+    assert!(is_sinkholed(&state, "xn--bcher-kva.example.").await);
+    assert!(is_sinkholed(&state, "XN--BCHER-KVA.example.").await);
+}
+
+#[tokio::test]
+async fn idn_denylist_entries_match_in_either_spelling() {
+    let mut config = config_with_upstream(UpstreamBehavior::Valid).await;
+    config.policies[0].denylist = vec!["xn--mnchen-3ya.example".into(), "*.Bücher.example.".into()];
+    let state = make_state(&config, &[]);
+
+    assert!(is_sinkholed(&state, "xn--mnchen-3ya.example.").await);
+    assert!(is_sinkholed(&state, "ads.xn--bcher-kva.example.").await);
+}
+
+#[tokio::test]
+async fn unicode_allowlist_entry_still_beats_a_punycode_blocklist_entry() {
+    let mut config = config_with_upstream(UpstreamBehavior::Valid).await;
+    config.policies[0].allowlist = vec!["bücher.example".into()];
+    let state = make_state(&config, &[("ads", &["xn--bcher-kva.example"])]);
+
+    assert!(!is_sinkholed(&state, "xn--bcher-kva.example.").await);
+}

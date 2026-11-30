@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use ipnet::IpNet;
 use serde::Deserialize;
 
+use crate::netaddr::{canonical_client, canonical_net};
+
 pub use error::ConfigError;
 
 /// A parsed configuration together with the non-fatal issues found while
@@ -148,9 +150,10 @@ impl ServerConfig {
     /// ```
     #[must_use]
     pub fn client_allowed(&self, client: &IpAddr) -> bool {
+        let client = canonical_client(*client);
         self.allowed_clients
             .iter()
-            .any(|allowed| allowed.contains(client))
+            .any(|allowed| canonical_net(*allowed).contains(&client))
     }
 }
 
@@ -416,7 +419,7 @@ impl AppConfig {
                     .server
                     .allowed_clients
                     .iter()
-                    .any(|allowed| allowed.contains(net))
+                    .any(|allowed| canonical_net(*allowed).contains(&canonical_net(*net)))
                 {
                     warnings.push(format!(
                         "policy `{}` match {net} lies outside server.allowed_clients; queries from that range are {outside_action}",
@@ -436,7 +439,7 @@ impl AppConfig {
                 .server
                 .allowed_clients
                 .iter()
-                .find(|net| net.prefix_len() == 0)
+                .find(|net| canonical_net(**net).prefix_len() == 0)
             {
                 warnings.push(format!(
                     "server.listen {} is not loopback while allowed_clients includes {open}: this exposes an open resolver",
@@ -637,6 +640,22 @@ mod tests {
         assert!(server.client_allowed(&"192.168.1.50".parse::<IpAddr>().unwrap()));
         assert!(!server.client_allowed(&"10.0.0.1".parse::<IpAddr>().unwrap()));
         assert!(!server.client_allowed(&"::1".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn client_allowed_canonicalises_ipv4_mapped_addresses_on_both_sides() {
+        for allowed in ["192.168.1.0/24", "::ffff:192.168.1.0/120"] {
+            let server = ServerConfig {
+                allowed_clients: vec![allowed.parse::<IpNet>().unwrap()],
+                ..ServerConfig::default()
+            };
+            for client in ["192.168.1.50", "::ffff:192.168.1.50"] {
+                let ip = client.parse::<IpAddr>().unwrap();
+                assert!(server.client_allowed(&ip), "{client} vs {allowed}");
+            }
+            let outside = "::ffff:10.0.0.1".parse::<IpAddr>().unwrap();
+            assert!(!server.client_allowed(&outside));
+        }
     }
 
     #[test]

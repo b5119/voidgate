@@ -22,10 +22,12 @@
 use std::collections::HashSet;
 use std::net::IpAddr;
 
+use hickory_proto::rr::Name;
 use ipnet::IpNet;
 
 use crate::blocklists::BlocklistStore;
 use crate::config::AppConfig;
+use crate::netaddr::{canonical_client, canonical_net};
 
 /// Name reported for the [`AppConfig::default_policy`] fallback.
 pub const DEFAULT_POLICY_NAME: &str = "default";
@@ -207,27 +209,6 @@ pub fn decide(policy: &Policy, domain: &str, blocklists: &BlocklistStore) -> Dec
     Decision::Forward
 }
 
-/// Canonicalises an IPv4-mapped IPv6 address to its IPv4 form.
-fn canonical_client(client: IpAddr) -> IpAddr {
-    match client {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        v4 => v4,
-    }
-}
-
-/// Rewrites a v4-mapped v6 CIDR (`::ffff:a.b.c.d/n`, `n >= 96`) into the
-/// equivalent IPv4 CIDR (`a.b.c.d/(n-96)`).
-fn canonical_net(net: IpNet) -> IpNet {
-    match net {
-        IpNet::V6(v6) if v6.prefix_len() >= 96 => match v6.addr().to_ipv4_mapped() {
-            // prefix_len - 96 is at most 32, so the IPv4 prefix is always valid.
-            Some(ip) => IpNet::new_assert(IpAddr::V4(ip), v6.prefix_len() - 96),
-            None => net,
-        },
-        other => other,
-    }
-}
-
 /// Normalises a config allow/deny entry: `"*.Example.COM."` → `"example.com"`.
 ///
 /// Returns `None` for entries that normalise to nothing (e.g. `"*."`), which
@@ -236,7 +217,17 @@ fn normalize_domain(entry: &str) -> Option<String> {
     let trimmed = entry.trim();
     let without_wildcard = trimmed.strip_prefix("*.").unwrap_or(trimmed);
     let without_dot = without_wildcard.trim_end_matches('.');
-    (!without_dot.is_empty()).then(|| without_dot.to_ascii_lowercase())
+    if without_dot.is_empty() {
+        return None;
+    }
+    // Queries are matched in their ASCII (`xn--`) form, so a Unicode entry is
+    // converted to punycode. One that is not a valid name is kept as written.
+    if !without_dot.is_ascii() {
+        if let Ok(name) = Name::from_utf8(without_dot) {
+            return Some(name.to_ascii().to_ascii_lowercase());
+        }
+    }
+    Some(without_dot.to_ascii_lowercase())
 }
 
 /// Normalises and de-duplicates a list of allow/deny entries.
