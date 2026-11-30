@@ -119,8 +119,8 @@ printf 'ads.example.com\ntracker.example.com\n' > lists/local-ads.txt
 # config OK: config.yaml
 ```
 
-Fetch any URL lists into the cache (a no-op report for `type: file` lists, but
-required before `run` for `type: url` lists):
+Fetch any URL lists into the cache (a no-op report for `type: file` lists; for
+`type: url` lists it means blocking works from the first query):
 
 ```sh
 ./target/release/voidgate update-lists --config config.yaml
@@ -184,7 +184,8 @@ against the **working directory**, not the config file's location.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `cache_dir` | path | `cache` | Where `update-lists` writes fetched lists and the server reads them at startup. |
-| `refresh_interval_secs` | seconds | `86400` | How often the running server re-fetches URL lists. `0` disables the timer (`SIGHUP` still reloads the cache). |
+| `refresh_interval_secs` | seconds | `86400` | How often the running server re-fetches URL lists. `0` disables automatic fetching, including at startup (`SIGHUP` still reloads the cache). |
+| `retry_interval_secs` | seconds (> 0) | `300` | Delay before retrying a failed refresh, if shorter than the refresh interval. |
 | `fetch_timeout_secs` | seconds (> 0) | `30` | HTTP timeout for `update-lists` fetches. |
 | `max_fetch_bytes` | bytes (> 0) | `52428800` | Downloads larger than this are rejected and the previous cache file is kept. Default is 50 MiB. |
 | `min_retained_percent` | 1..=100 | `10` | A refresh retaining less than this percentage of the previous domain count is rejected (old cache kept). |
@@ -251,14 +252,14 @@ Write internationalised domains in blocklists in their punycode (`xn--`) form.
 | Event | What happens |
 | --- | --- |
 | `voidgate update-lists` | Downloads URL lists into `cache_dir`. A running server is not notified. |
-| `voidgate run` starts | Loads cached URL lists and local files. Nothing is downloaded. |
-| Every `refresh_interval_secs` | Downloads URL lists and reloads everything. The first refresh comes one **full interval** after startup. |
+| `voidgate run` starts | Loads cached URL lists and local files. If a URL list cache is missing or older than the interval, downloads in the background at once. |
+| Every `refresh_interval_secs` | Downloads URL lists and reloads everything. After a restart the first refresh is due when the oldest cache expires. |
+| A download or cache write fails | Keeps the previous cache and retries after `retry_interval_secs`. |
 | `SIGHUP` | Reloads the cache and local files without downloading. Needs `cache_dir` to exist (`update-lists` creates it). |
 
-> **Run `update-lists` before the first `run`.** A URL list with no cached copy
-> loads empty, with only a warning, so nothing on it is blocked until the first
-> refresh. The refresh timer restarts with the process: a machine restarted more
-> often than the interval needs a scheduled `update-lists`.
+> Until a URL list has been downloaded once, nothing on it is blocked. Run
+> `update-lists` before `run` to block from the first query, and always if
+> `refresh_interval_secs` is `0`.
 
 ## Policies and precedence
 

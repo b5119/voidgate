@@ -234,6 +234,36 @@ pub async fn refresh_all(config: &BlocklistsConfig) -> Result<Vec<RefreshReport>
     Ok(reports)
 }
 
+/// How long a starting server should wait before its first refresh.
+///
+/// The delay is what remains of `interval` for the oldest cached URL list, so
+/// restarts do not push the refresh back. It is zero when a list has no cache,
+/// the cache is older than `interval`, or its modification time cannot be used
+/// (unreadable, or in the future). Without URL lists it is the full `interval`.
+#[must_use]
+pub fn first_refresh_delay(config: &BlocklistsConfig, interval: Duration) -> Duration {
+    config
+        .lists
+        .iter()
+        .filter(|list| list.kind == BlocklistKind::Url)
+        .map(|list| {
+            cache_age(config, &list.name).map_or(Duration::ZERO, |age| interval.saturating_sub(age))
+        })
+        .min()
+        .unwrap_or(interval)
+}
+
+/// Time since the cache file for `name` was last written, if known.
+fn cache_age(config: &BlocklistsConfig, name: &str) -> Option<Duration> {
+    let path = cache_path(&config.cache_dir, name).ok()?;
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .elapsed()
+        .ok()
+}
+
 /// Fetches and caches one URL list, or explains why the old file was kept.
 async fn refresh_one(
     client: &reqwest::Client,

@@ -10,9 +10,9 @@
 //!   matches a bare TLD, and whole-store hot-swaps via `ArcSwap`
 //!
 //! Cache semantics: `voidgate update-lists` fetches each `url` source and
-//! renames it into `cache_dir`; the server reads only from the cache at
-//! startup. `SIGHUP` reloads the cache offline, while the
-//! `refresh_interval_secs` timer fetches → renames → reloads.
+//! renames it into `cache_dir`; the server loads from the cache at startup.
+//! `SIGHUP` reloads the cache offline, while the `refresh_interval_secs` timer
+//! fetches → renames → reloads, immediately if a cache is missing or stale.
 
 pub mod cache;
 pub mod error;

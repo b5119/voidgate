@@ -43,9 +43,13 @@ server:
 blocklists:
   # `voidgate update-lists` writes fetched lists here (temp file + rename).
   cache_dir: "cache"
-  # How often the running server re-fetches URL lists and hot-swaps them.
+  # How often the running server re-fetches URL lists and hot-swaps them. A
+  # missing or older cache is fetched as soon as the server starts.
   # 0 disables the timer (SIGHUP still reloads the local cache).
   refresh_interval_secs: 86400
+  # A failed refresh is retried after this long (seconds, must be > 0), or
+  # after refresh_interval_secs if that is shorter.
+  retry_interval_secs: 300
   # HTTP timeout for update-lists fetches (must be > 0).
   fetch_timeout_secs: 30
   # Downloads larger than this (bytes) are rejected; old cache kept.

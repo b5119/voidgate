@@ -12,8 +12,9 @@ mod common;
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use arc_swap::ArcSwap;
 use hickory_proto::op::{Message, ResponseCode};
@@ -748,4 +749,160 @@ async fn refresh_timer_fetches_from_a_local_listener_and_swaps_the_store() {
 
     let _ = shutdown.send(());
     join.await.unwrap().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Refresh scheduling at startup
+// ---------------------------------------------------------------------------
+
+/// A running server with one URL list served by a local HTTP listener.
+struct RefreshFixture {
+    _dir: tempfile::TempDir,
+    blocklists: Arc<ArcSwap<BlocklistStore>>,
+    hits: Arc<AtomicUsize>,
+    running: Running,
+}
+
+/// Starts a server whose only list is a URL list.
+///
+/// `cache_age` pre-populates the cache with `old.example`, backdated by that
+/// much. The HTTP listener drops the first `failures` connections, then serves
+/// `ads.example`. `tune` adjusts the config before the server binds.
+async fn start_refreshing(
+    cache_age: Option<Duration>,
+    failures: usize,
+    tune: impl FnOnce(&mut AppConfig),
+) -> RefreshFixture {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    if let Some(age) = cache_age {
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let cached = cache_dir.join("ads");
+        std::fs::write(&cached, "old.example\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&cached)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let hit = counter.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            if hit < failures {
+                continue;
+            }
+            let reply =
+                "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nads.example\n";
+            let _ = socket.write_all(reply.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    let mut config = config_with_upstream(UpstreamBehavior::Valid).await;
+    config.blocklists.cache_dir = cache_dir;
+    config.blocklists.lists = vec![voidgate::config::BlocklistSource {
+        name: "ads".to_owned(),
+        kind: voidgate::config::BlocklistKind::Url,
+        source: format!("http://{source}/ads.txt"),
+    }];
+    tune(&mut config);
+
+    let blocklists = Arc::new(ArcSwap::from_pointee(BlocklistStore::load_from_cache(
+        &config.blocklists,
+    )));
+    let server = Server::bind(&config, Arc::clone(&blocklists), QueryLog::disabled()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let (shutdown, rx) = oneshot::channel();
+    let join = tokio::spawn(server.run(async move {
+        let _ = rx.await;
+    }));
+
+    RefreshFixture {
+        _dir: dir,
+        blocklists,
+        hits,
+        running: Running {
+            addr,
+            shutdown,
+            join,
+        },
+    }
+}
+
+/// Waits up to five seconds for the fetched domain to be live.
+async fn wait_for_fetched_domain(fixture: &RefreshFixture) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fixture.blocklists.load().matches("ads", "ads.example") {
+        assert!(Instant::now() < deadline, "the list was never fetched");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Gives a wrongly scheduled fetch time to happen, then checks none did.
+async fn assert_no_fetch(fixture: &RefreshFixture) {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fixture.hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn missing_cache_is_fetched_at_startup() {
+    let fixture = start_refreshing(None, 0, |_| {}).await;
+    wait_for_fetched_domain(&fixture).await;
+    fixture.running.stop().await;
+}
+
+#[tokio::test]
+async fn stale_cache_is_fetched_at_startup() {
+    let two_days = Duration::from_secs(2 * 86_400);
+    let fixture = start_refreshing(Some(two_days), 0, |_| {}).await;
+    wait_for_fetched_domain(&fixture).await;
+    fixture.running.stop().await;
+}
+
+#[tokio::test]
+async fn fresh_cache_is_not_fetched_at_startup() {
+    let fixture = start_refreshing(Some(Duration::from_secs(60)), 0, |_| {}).await;
+    assert_no_fetch(&fixture).await;
+    fixture.running.stop().await;
+}
+
+#[tokio::test]
+async fn nearly_stale_cache_is_fetched_when_it_expires() {
+    // One second of the interval is left, not a whole new interval.
+    let age = Duration::from_secs(3599);
+    let fixture = start_refreshing(Some(age), 0, |config| {
+        config.blocklists.refresh_interval_secs = 3600;
+    })
+    .await;
+    wait_for_fetched_domain(&fixture).await;
+    fixture.running.stop().await;
+}
+
+#[tokio::test]
+async fn disabled_refresh_never_fetches_even_without_a_cache() {
+    let fixture = start_refreshing(None, 0, |config| {
+        config.blocklists.refresh_interval_secs = 0;
+    })
+    .await;
+    assert_no_fetch(&fixture).await;
+    fixture.running.stop().await;
+}
+
+#[tokio::test]
+async fn failed_fetch_is_retried_without_waiting_a_full_interval() {
+    let fixture = start_refreshing(None, 1, |config| {
+        config.blocklists.retry_interval_secs = 1;
+    })
+    .await;
+    wait_for_fetched_domain(&fixture).await;
+    assert_eq!(fixture.hits.load(Ordering::SeqCst), 2);
+    fixture.running.stop().await;
 }
